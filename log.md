@@ -1,0 +1,7 @@
+# Work Log: Problem 36 (`stellarator-coil-reconstruction`)
+
+1. **Task Setup**: Downloaded only `tasks/stellarator-coil-reconstruction/**` (excluding `solution/` and `answer_keys/`) from `OpenPhysics-Bench/openphysics-bench` into `/tmp/p36-work/` with `NumPy 2.2.6` and `SciPy`.
+2. **Stage 1 (`optimize_coils.py`)**: Implemented vectorized analytical-gradient Biot-Savart + geometric penalty L-BFGS-B optimization with Fourier-order continuation (`K = 4 -> 8 -> 12 -> 16`) on `128 / 16x32` followed by `256 / 32x64` and two-resolution (`256/32x64` + `512/64x128`) polish, reaching `Q = 3.13e-7` and then `Q = 1.743631e-08` (L1, `score = 25.4314`).
+3. **Stage 2 (`optimize_l2.py`)**: Warm-started from `1.74e-8` with `512`-point inter-coil distance verification (`check.py` uses `POLYGON_N = 1024`), driving `Q` down to `9.384695e-09` (`score = 26.9364`).
+4. **Stage 3 (`optimize_al.py`)**: Replaced fixed quadratic penalties with a $C^1$ Rockafellar-Wets Augmented Lagrangian outer loop (6 outer updates of Lagrange multipliers and penalty weights on `128 / 16x32`, gated by `512`-point certified-buffer checks, followed by `256 / 32x64` polish), reaching `Q = 9.340704e-09` (`score = 26.947778`, `valid: true`, `milestone: L1`, `level: B`).
+5. **Verification**: Verified `submission/coils.json` with `tests/check.py` (`elapsed_seconds: 49.33s`, `coarse.J = 9.248221e-09`, `fine.J = 9.248221e-09`, `total_length_upper = 24.063557`, `curvature_upper <= 5.219441`, `msc_upper <= 5.318816`, `intercoil_lower = 0.096132`, `coil_surface_lower = 0.263833`).
