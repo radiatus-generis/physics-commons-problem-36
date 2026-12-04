@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Augmented Lagrangian K=16 optimizer with inward radial pull for Problem 36."""
+import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -8,8 +10,15 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import minimize
 
-sys.path.insert(0, "/tmp/p36-work")
-sys.path.insert(0, "/tmp/p36-work/tasks/stellarator-coil-reconstruction/tests")
+for _cand in (
+    os.environ.get("TASK_TESTS_DIR"),
+    str(Path(__file__).resolve().parent / "tests"),
+    str(Path.cwd() / "tests"),
+    str(Path(__file__).resolve().parent.parent / "opb" / "tasks" / "stellarator-coil-reconstruction" / "tests"),
+):
+    if _cand and Path(_cand, "check.py").exists():
+        sys.path.insert(0, _cand)
+        break
 import check as chk
 from optimize_coils import BasisCache, eval_biot_savart_with_grad, pack_params, save_coils, unpack_params
 
@@ -277,7 +286,7 @@ def check_strict_512(cs, gbasis, dbasis_512, dbasis_cs, sx_dist):
     return ok, (total_len, max_k, max_msc, min_cc, min_cs)
 
 
-def run_al_inner(name, cs, currents, nq, sx, sn, sw, gbasis, dbasis_cc, dbasis_cs, dbasis_512, sx_dist, maxit, al_state, w_pull, t0, best_state):
+def run_al_inner(name, cs, currents, nq, sx, sn, sw, gbasis, dbasis_cc, dbasis_cs, dbasis_512, sx_dist, maxit, al_state, w_pull, t0, best_state, output_path, ckpt_path):
     basis = BasisCache(nq, 0.0, 16)
     bounds = [(-3.0, 3.0)] * (4 * 3 * 33) + [(0.5, 1.5)] * 3
     x0 = pack_params(cs, currents, 16)
@@ -298,8 +307,8 @@ def run_al_inner(name, cs, currents, nq, sx, sn, sw, gbasis, dbasis_cc, dbasis_c
             ok, m = check_strict_512(c_, gbasis, dbasis_512, dbasis_cs, sx_dist)
             if ok:
                 best_state["J"] = J
-                np.savez("/tmp/p36-work/best_al_checkpoint.npz", cs=c_, currents=cur_, J=J)
-                save_coils(c_, cur_, "/tmp/p36-work/submission/coils.json")
+                np.savez(ckpt_path, cs=c_, currents=cur_, J=J)
+                save_coils(c_, cur_, output_path)
         return J + al_v, np.concatenate([(gc + gp).ravel(), gcur])
 
     res = minimize(obj, x0, method="L-BFGS-B", jac=True, bounds=bounds, options={"maxiter": maxit, "ftol": 1e-16, "gtol": 1e-12})
@@ -314,14 +323,24 @@ def run_al_inner(name, cs, currents, nq, sx, sn, sw, gbasis, dbasis_cc, dbasis_c
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Stage 2 Augmented Lagrangian optimizer for Problem 36.")
+    parser.add_argument("--input", default="checkpoints/coils_l1_9.38e-9.json", help="Warm-start checkpoint JSON.")
+    parser.add_argument("--output", default="submission/coils.json", help="Output checkpoint JSON.")
+    parser.add_argument("--checkpoint", default="checkpoints/best_al_checkpoint.npz", help="Intermediate NPZ checkpoint path.")
+    args = parser.parse_args()
+
     t0 = time.monotonic()
-    start_path = "/home/demetriobelenky/openphysics-submissions/p36-backup/coils_l1_9.38e-9.json"
+    start_path = Path(args.input)
+    output_path = Path(args.output)
+    ckpt_path = Path(args.checkpoint)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+
     with open(start_path) as f:
         data = json.load(f)
     cs = np.array(data["coils"], dtype=np.float64)
     currents = np.array(data["currents"], dtype=np.float64)
-    Path("/tmp/p36-work/submission").mkdir(parents=True, exist_ok=True)
-    save_coils(cs, currents, "/tmp/p36-work/submission/coils.json")
+    save_coils(cs, currents, str(output_path))
     print(f"Warm-started from {start_path} (shape={cs.shape})", flush=True)
 
     modes = chk.load_target()
@@ -346,7 +365,7 @@ def main():
     for outer in range(1, 7):
         cs, currents = run_al_inner(
             f"AL-{outer}", cs, currents, 128, sx_fast, sn_fast, sw_fast,
-            gb, db_cc, db_cs, db_512, sx_dist, 250, al_state, 2e-9, t0, best_state,
+            gb, db_cc, db_cs, db_512, sx_dist, 250, al_state, 2e-9, t0, best_state, str(output_path), str(ckpt_path),
         )
         update_al_multipliers(cs, gb, db_cc, db_cs, sx_dist, al_state)
         print(
@@ -356,7 +375,6 @@ def main():
         )
 
     # Polish best feasible candidate (or current cs if feasible) on 256 / 32x64
-    ckpt_path = Path("/tmp/p36-work/best_al_checkpoint.npz")
     if ckpt_path.exists():
         ck = np.load(ckpt_path)
         cs, currents = ck["cs"], ck["currents"]
@@ -365,7 +383,7 @@ def main():
     best_state["J"] = 1e9
     cs, currents = run_al_inner(
         "Polish-256", cs, currents, 256, sx_c, sn_c, sw_c,
-        gb, db_cc, db_cs, db_512, sx_dist, 50, al_state, 0.0, t0, best_state,
+        gb, db_cc, db_cs, db_512, sx_dist, 50, al_state, 0.0, t0, best_state, str(output_path), str(ckpt_path),
     )
     print(f"Finished AL optimization in {time.monotonic()-t0:.1f}s", flush=True)
 

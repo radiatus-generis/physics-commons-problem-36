@@ -1,0 +1,4 @@
+# Verified environment: Python 3.12.3
+# Note: tests/check.py strictly requires numpy==2.2.6
+numpy==2.2.6
+scipy==1.18.1

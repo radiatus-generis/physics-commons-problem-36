@@ -2,6 +2,7 @@
 """Fast vectorized analytical-gradient Biot-Savart + geometric penalty optimizer for Problem 36."""
 import json
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -9,7 +10,15 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import minimize
 
-sys.path.insert(0, "/tmp/p36-work/tasks/stellarator-coil-reconstruction/tests")
+for _cand in (
+    os.environ.get("TASK_TESTS_DIR"),
+    str(Path(__file__).resolve().parent / "tests"),
+    str(Path.cwd() / "tests"),
+    str(Path(__file__).resolve().parent.parent / "opb" / "tasks" / "stellarator-coil-reconstruction" / "tests"),
+):
+    if _cand and Path(_cand, "check.py").exists():
+        sys.path.insert(0, _cand)
+        break
 import check as chk
 
 ORDER = 16
@@ -282,8 +291,8 @@ def run_stage(name, cs, currents, k_act, grids, gbasis, dbasis, sx_dist, maxit, 
             print(f"  [{name}] eval={it_count[0]:3d} | J={J:.3e} | pen={p:.3e} | t={time.monotonic()-t0:.1f}s", flush=True)
         if p < 1e-8 and J < best_state["J"]:
             best_state["J"] = J
-            np.savez("/tmp/p36-work/best_checkpoint.npz", cs=c_, currents=cur_, J=J, pen=p)
-            save_coils(c_, cur_, "/tmp/p36-work/submission/coils.json")
+            np.savez("checkpoints/best_checkpoint.npz", cs=c_, currents=cur_, J=J, pen=p)
+            save_coils(c_, cur_, "checkpoints/coils_stage1.json")
         return J + p, np.concatenate([(gc + gp).ravel(), gcur])
 
     res = minimize(obj, x0, method="L-BFGS-B", jac=True, bounds=bounds, options={"maxiter": maxit, "ftol": 1e-16, "gtol": 1e-12})
@@ -294,7 +303,7 @@ def run_stage(name, cs, currents, k_act, grids, gbasis, dbasis, sx_dist, maxit, 
 
 def main():
     t0 = time.monotonic()
-    Path("/tmp/p36-work/submission").mkdir(parents=True, exist_ok=True)
+    Path("checkpoints").mkdir(parents=True, exist_ok=True)
     modes = chk.load_target()
     cs = np.zeros((4, 3, 33))
     for i in range(4):
@@ -336,7 +345,7 @@ def main():
         [(256, 0.0, sx_c, sn_c, sw_c, 64), (512, 0.5, sx_f, sn_f, sw_f, 32)],
         gb16, db16, sx_dist, 60, 2.0, t0, best_state,
     )
-    save_coils(cs, currents, "/tmp/p36-work/submission/coils.json")
+    save_coils(cs, currents, "checkpoints/coils_stage1.json")
     print(f"Finished optimization in {time.monotonic()-t0:.1f}s", flush=True)
 
 
