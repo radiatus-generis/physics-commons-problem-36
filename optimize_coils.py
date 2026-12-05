@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Fast vectorized analytical-gradient Biot-Savart + geometric penalty optimizer for Problem 36."""
+import argparse
 import json
 import math
 import os
@@ -206,7 +207,9 @@ def eval_geom_penalties(cs, k_active, gbasis, dbasis, surf_x_dist, w_len=1e-2, w
             grad_c[:, :, 1::2] += (dd4 / s_norm)[:, None, :] * c_act[:, :, 1::2]
             grad_c[:, :, 2::2] += (dd4 / c_norm)[:, None, :] * c_act[:, :, 2::2]
 
-    # Distance checks on lighter dbasis (128 nodes) x surf_x_dist (512 nodes)
+    # Sampled checkpoint filter only (128 coil nodes x 512 surface nodes) used during inner
+    # iterations; conservative geometric bounds (length, curvature, mean_squared_curvature,
+    # coil_coil_distance, coil_surface_distance) are certified exclusively by tests/check.py.
     r_d = np.einsum("nk,cak->cna", dbasis.B0, c_act)
     grad_rd = np.zeros_like(r_d)
 
@@ -302,16 +305,34 @@ def run_stage(name, cs, currents, k_act, grids, gbasis, dbasis, sx_dist, maxit, 
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Stage 1a Fourier-continuation coil optimizer")
+    parser.add_argument("--init", type=str, default=None, help="Optional initial coils.json (default: analytic circular start)")
+    parser.add_argument("--output", type=str, default="checkpoints/coils_stage1.json", help="Output coils.json path")
+    parser.add_argument("--early-checkpoint", type=str, default="checkpoints/stage1a_k5.json", help="Distinct path for early-order checkpoint")
+    parser.add_argument("--orders", type=str, default="4,8,12,16", help="Comma-separated Fourier continuation orders")
+    args = parser.parse_args()
+
     t0 = time.monotonic()
     Path("checkpoints").mkdir(parents=True, exist_ok=True)
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.early_checkpoint).parent.mkdir(parents=True, exist_ok=True)
     modes = chk.load_target()
-    cs = np.zeros((4, 3, 33))
-    for i in range(4):
-        phi = (i + 0.5) * math.pi / 8
-        c, s = math.cos(phi), math.sin(phi)
-        cs[i, 0, 0], cs[i, 1, 0] = c, s
-        cs[i, 0, 2], cs[i, 1, 2], cs[i, 2, 1] = 0.7 * c, 0.7 * s, 0.7
-    currents = np.ones(4, dtype=np.float64)
+    if args.init:
+        with open(args.init) as f:
+            data = json.load(f)
+        cs = np.zeros((4, 3, 33))
+        for i, c in enumerate(data["coils"]):
+            arr = np.array(c["coefficients"], dtype=np.float64)
+            cs[i, :, :arr.shape[1]] = arr
+        currents = np.array(data["currents"], dtype=np.float64)
+    else:
+        cs = np.zeros((4, 3, 33))
+        for i in range(4):
+            phi = (i + 0.5) * math.pi / 8
+            c, s = math.cos(phi), math.sin(phi)
+            cs[i, 0, 0], cs[i, 1, 0] = c, s
+            cs[i, 0, 2], cs[i, 1, 2], cs[i, 2, 1] = 0.7 * c, 0.7 * s, 0.7
+        currents = np.ones(4, dtype=np.float64)
 
     sx_fast, sn_fast, sw_fast = chk.surface(modes, 16, 32, 0.0)
     sx_dist, _, _ = chk.surface(modes, 16, 32, 0.5)
@@ -319,15 +340,19 @@ def main():
     sx_f, sn_f, sw_f = chk.surface(modes, 64, 128, 0.5)
 
     best_state = {"J": 1e9}
+    orders = [int(x.strip()) for x in args.orders.split(",") if x.strip()]
+    early_orders = [k for k in orders if k < 16]
 
-    for k_act, maxit in [(4, 150), (8, 150), (12, 150)]:
+    for idx, k_act in enumerate(early_orders):
         gb = BasisCache(256, 0.0, k_act)
         db = BasisCache(128, 0.0, k_act)
         cs, currents = run_stage(
             f"K={k_act}", cs, currents, k_act,
             [(128, 0.0, sx_fast, sn_fast, sw_fast, 64)],
-            gb, db, sx_dist, maxit, 1.0, t0, best_state,
+            gb, db, sx_dist, 150, 1.0, t0, best_state,
         )
+        if idx == 0:
+            save_coils(cs, currents, args.early_checkpoint)
 
     # K=16 on exact coarse grid (256, 32x64)
     gb16 = BasisCache(512, 0.0, 16)
@@ -345,7 +370,7 @@ def main():
         [(256, 0.0, sx_c, sn_c, sw_c, 64), (512, 0.5, sx_f, sn_f, sw_f, 32)],
         gb16, db16, sx_dist, 60, 2.0, t0, best_state,
     )
-    save_coils(cs, currents, "checkpoints/coils_stage1.json")
+    save_coils(cs, currents, args.output)
     print(f"Finished optimization in {time.monotonic()-t0:.1f}s", flush=True)
 
 
